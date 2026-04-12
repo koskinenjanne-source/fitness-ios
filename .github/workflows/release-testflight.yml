@@ -1,0 +1,103 @@
+name: Release & TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_testflight:
+        description: "Upload to TestFlight after building?"
+        required: true
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      release_notes:
+        description: "TestFlight release notes"
+        required: false
+        default: "Internal test build"
+
+jobs:
+  build:
+    name: Build signed archive
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build archive
+        run: |
+          xcodebuild archive \
+            -project FitnessCompanion.xcodeproj \
+            -scheme FitnessCompanion \
+            -configuration Release \
+            -archivePath build/FitnessCompanion.xcarchive \
+            -destination "generic/platform=iOS" \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            | xcpretty --color || true
+          xcodebuild archive \
+            -project FitnessCompanion.xcodeproj \
+            -scheme FitnessCompanion \
+            -configuration Release \
+            -archivePath build/FitnessCompanion.xcarchive \
+            -destination "generic/platform=iOS" \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            2>&1 | tail -10
+
+      - name: Export IPA
+        run: |
+          cat > build/ExportOptions.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath build/FitnessCompanion.xcarchive \
+            -exportPath build/ipa \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            2>&1 | tail -10
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FitnessCompanion-IPA
+          path: build/ipa/*.ipa
+          retention-days: 30
+
+  testflight-gate:
+    name: TestFlight upload gate
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event.inputs.upload_to_testflight == 'true'
+    environment: testflight
+
+    steps:
+      - name: Download IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: FitnessCompanion-IPA
+          path: ./ipa
+
+      - name: Upload to TestFlight
+        uses: apple-actions/upload-testflight-build@v1
+        with:
+          ipa-path: ./ipa/*.ipa
+          issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
