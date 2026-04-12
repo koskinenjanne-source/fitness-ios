@@ -1,0 +1,72 @@
+name: Deploy Backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate before deploy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+        env:
+          NODE_ENV: test
+
+  deploy:
+    name: Deploy to Fly.io
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      - name: Health check
+        run: |
+          sleep 5
+          STATUS=$(curl -sf "${{ vars.BACKEND_URL }}/health" | jq -r '.status')
+          if [ "$STATUS" != "ok" ]; then
+            echo "Health check failed: got '$STATUS'"
+            exit 1
+          fi
+          echo "Backend healthy at ${{ vars.BACKEND_URL }}"
+
+      - name: Smoke test /api/v1/mobile/messages
+        run: |
+          CODE=$(curl -so /dev/null -w "%{http_code}" "${{ vars.BACKEND_URL }}/api/v1/mobile/messages")
+          if [ "$CODE" != "200" ]; then
+            echo "Smoke test failed: GET /api/v1/mobile/messages returned $CODE"
+            exit 1
+          fi
+          echo "Smoke test passed"
